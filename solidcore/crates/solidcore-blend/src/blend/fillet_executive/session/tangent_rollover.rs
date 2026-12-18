@@ -1063,6 +1063,16 @@ fn rails_wholly_past(
             }
         }
     }
+    // a ball wider than both its faces, off each all along, may be carried only by a far edge
+    // of each at once (a concave round past both the top of a wall and the rim of the ledge it
+    // stands on), where each side rolled alone leaves the other side's contact off its face:
+    // a pair is tried before a single side is taken, each ball at least the tangency tolerance
+    // inside both edges' fans ([`carried_rolled`])
+    if sides.wholly_off == [true, true] && !out.iter().all(Option::is_some) {
+        if let Some(pair) = both_carried(k, target, &mut copy, solver, inputs, &sides)? {
+            return Ok(pair);
+        }
+    }
     if out.iter().all(Option::is_some) {
         let on: &mut Brep = if out.iter().flatten().any(|r| r.onto_edge) {
             copy_of(&mut copy, target)?
@@ -1074,6 +1084,36 @@ fn rails_wholly_past(
         }
     }
     Ok(out)
+}
+
+/// The first pair of `sides`'s candidates, one on each side, that carries the ball rolled on
+/// both at once ([`carried`]), or `None`.
+///
+/// # Errors
+/// Those of [`carried`] and the copy.
+fn both_carried(
+    k: &Kernel,
+    target: &mut Brep,
+    copy: &mut Option<Brep>,
+    solver: &mut SolverObject,
+    inputs: &Inputs,
+    sides: &Sides,
+) -> Result<Option<[Option<Rollover>; 2]>> {
+    let [first, second] = &sides.candidates;
+    for &a in first {
+        for &b in second {
+            let on: &mut Brep = if a.onto_edge || b.onto_edge {
+                copy_of(copy, target)?
+            } else {
+                &mut *target
+            };
+            let pair = [Some(a), Some(b)];
+            if carried(k, on, solver, inputs, sides, pair)? {
+                return Ok(Some(pair));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The sides of a round whose ball's contact lies off its face at every section, with each

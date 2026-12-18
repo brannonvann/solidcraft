@@ -3144,6 +3144,30 @@ impl FilletBrep {
                     };
                     Ok(other.and_then(|o| fillet_side_at_rail(mid_pnt, fillet_eval.tangent, o)))
                 })?;
+                // Not upstream: a ball rolled onto a sharp edge on each side (a concave round
+                // wider than both its faces, through the top of a wall and the rim of the ledge
+                // it stands on) has each rail on an edge of the body, its original face the face
+                // beyond it, which stays: no piece of it is inside. The face the round rolled
+                // off, across that edge, is the one it takes whole. With one side rolled so,
+                // the other side's piece reaches that face across the round's own edge; with
+                // both, nothing else does.
+                let inside = match inside {
+                    None if fs.rolled_edges.iter().all(Option::is_some) => {
+                        let rolled_off = match fs.edgeuse(ii)? {
+                            Some(own) => eu1::face(target, own)?,
+                            None => None,
+                        };
+                        let mut found = None;
+                        for (index, &eu) in edgeuses.iter().enumerate().step_by(2) {
+                            if rolled_off.is_some() && eu1::face(target, eu)? == rolled_off {
+                                found = Some(index);
+                                break;
+                            }
+                        }
+                        found
+                    }
+                    inside => inside,
+                };
                 // (a loop, not a lookup, so the marking below keeps upstream's shape)
                 for (index, &eu) in edgeuses.iter().enumerate().step_by(2) {
                     // The inside piece (and all Faces connected to it) get marked for

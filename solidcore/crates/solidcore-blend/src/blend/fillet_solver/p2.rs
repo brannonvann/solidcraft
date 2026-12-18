@@ -2819,6 +2819,23 @@ impl FilletSolver {
         let plane_d = -plane_orig.dot(plane_normal);
         let approx_tol = ops.solver().approx_tol_3d;
 
+        // Not upstream: a ball rolled onto a sharp edge on each side is solved again from the
+        // crossing of the edges' pipes ([`two_edge_guess`](crate::blend::fillet_standard_solver::p2::two_edge_guess)) where the guesses given (a fan's
+        // middle, an edge's point) run off the fans
+        let two_edge = if ops.solver().rolled_edges.iter().all(Option::is_some) {
+            let bases = [
+                take_surface(ops.solver(), 0)?.base_surface().clone(),
+                take_surface(ops.solver(), 1)?.base_surface().clone(),
+            ];
+            crate::blend::fillet_standard_solver::p2::two_edge_guess(
+                k,
+                ops.solver(),
+                &bases,
+                plane_orig,
+            )?
+        } else {
+            None
+        };
         // allocate NewtonRaphson evaluator - contains equation definitions being solved
         let mut eval = SphereEval(FilletSphereSolveEnfo::new(plane_normal, plane_d, ops), k);
         let mut ls = LocalSolveNd::new(&mut eval, Some(&intervals), Some(&periodicities));
@@ -2835,6 +2852,17 @@ impl FilletSolver {
         if !sol.found {
             ls.evaluator().0.set_plane_adjusts(true);
             sol = ls.solve_it(&guess_t, approx_tol)?;
+        }
+
+        if !sol.found {
+            if let Some([g0, g1]) = two_edge {
+                let mut again = guess_t.clone();
+                for (slot, value) in again.iter_mut().zip([g0.x, g0.y, g1.x, g1.y]) {
+                    *slot = value;
+                }
+                ls.evaluator().0.set_plane_adjusts(false);
+                sol = ls.solve_it(&again, approx_tol)?;
+            }
         }
 
         // when a solution point was found

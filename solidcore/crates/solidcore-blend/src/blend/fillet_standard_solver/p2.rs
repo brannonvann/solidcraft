@@ -637,6 +637,112 @@ pub(crate) fn edge_support_guess(
     Ok(Some(g))
 }
 
+/// The guesses of a ball section's plane solve for a ball rolled onto a sharp edge on each
+/// side (a concave round wider than both its faces, through the top of a wall and the rim of
+/// the ledge it stands on). Each edge's pipe of the ball's radius holds the ball's centres on
+/// that side, so the ball touches both edges where the pipes cross. From a fan's middle the
+/// solve runs off the fans (the pipes cross twice, and the middle is far from either
+/// crossing), so each side is guessed at the crossing on both pipes' fans: the centre of the
+/// ball through the edges' points nearest `point`, on the plane through them square to the
+/// edges. `None` where a side does not roll onto an edge, the edges are not parallel lines
+/// there, they are farther apart than the ball is wide, or neither crossing lies on both fans.
+///
+/// # Errors
+/// Those of the evaluations and the drops.
+pub(crate) fn two_edge_guess(
+    k: &Kernel,
+    solver: &FilletSolver,
+    bases: &[Surface; 2],
+    point: Point3,
+) -> Result<Option<[Point2; 2]>> {
+    if !solver.rolled_edges.iter().all(Option::is_some) {
+        return Ok(None);
+    }
+    let mut pipes: Vec<(&Surface, Extent2d, Point3, Vec3, f64)> = Vec::with_capacity(2);
+    for base in bases {
+        let crate::surface::surface::SurfaceKind::OffsetSurface(off) = base.kind() else {
+            return Ok(None);
+        };
+        let pipe = off.base_surface();
+        let domain = pipe.natural_uv_domain_with_nurb(k)?;
+        // the offset surface's points are the spine's, so it moves only along the parameter
+        // that runs along the spine; the spine's point nearest `point` is on that line
+        let mid = Point2::new(
+            0.5 * (domain.min().x + domain.max().x),
+            0.5 * (domain.min().y + domain.max().y),
+        );
+        let at = base.evaluate_point(k, mid)?;
+        let radius = (pipe.evaluate_point(k, mid)? - at).length();
+        let step = 1.0e-3 * (domain.max() - domain.min()).length().max(1.0e-6);
+        let moved = |du: f64, dv: f64| -> Result<Vec3> {
+            Ok(base.evaluate_point(k, Point2::new(mid.x + du, mid.y + dv))?
+                - base.evaluate_point(k, Point2::new(mid.x - du, mid.y - dv))?)
+        };
+        let (along_u, along_v) = (moved(step, 0.0)?, moved(0.0, step)?);
+        let along = if along_u.length() > along_v.length() {
+            along_u
+        } else {
+            along_v
+        };
+        let Ok(along) = along.unitize() else {
+            return Ok(None);
+        };
+        let spine = at + along * (point - at).dot(along);
+        pipes.push((pipe, domain, spine, along, radius));
+    }
+    let [(pipe0, domain0, p0, d0, r0), (pipe1, domain1, p1, d1, r1)] = pipes.as_slice() else {
+        return Ok(None);
+    };
+    let tol = 1.0e-6 * r0.max(*r1).max(1.0);
+    if (r0 - r1).abs() > tol || d0.cross(*d1).length() > 1.0e-9 {
+        return Ok(None);
+    }
+    // the two edges' points on one plane square to them
+    let p1 = *p1 - *d0 * (*p1 - *p0).dot(*d0);
+    let w = p1 - *p0;
+    let half = 0.5 * w.length();
+    if half.is_nan() || half <= tol || half >= *r0 {
+        return Ok(None);
+    }
+    let Ok(across) = d0.cross(w).unitize() else {
+        return Ok(None);
+    };
+    let h = (r0 * r0 - half * half).sqrt();
+    let mid = *p0 + w * 0.5;
+    for centre in [mid + across * h, mid - across * h] {
+        let mut feet = [Point2::UNDEF; 2];
+        let mut on_both = true;
+        for ((pipe, domain), foot) in [(pipe0, domain0), (pipe1, domain1)]
+            .into_iter()
+            .zip(&mut feet)
+        {
+            let drop = pipe.drop_point::<crate::surface::surface::p4::NoObject>(
+                k,
+                centre,
+                domain,
+                &crate::surface::surface::p5::DropPointOptions::default(),
+            )?;
+            let at = if drop.success {
+                pipe.evaluate_point(k, drop.result_uv)?
+            } else {
+                centre
+            };
+            if !drop.success
+                || (at - centre).length() > tol
+                || !domain.contains_point(drop.result_uv, 0.0)
+            {
+                on_both = false;
+                break;
+            }
+            *foot = drop.result_uv;
+        }
+        if on_both {
+            return Ok(Some(feet));
+        }
+    }
+    Ok(None)
+}
+
 /// [`constant_radius_load_initial_values`] inside the temporary change.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn cr_initial_body<S: ConstantRadiusOps + ?Sized>(
